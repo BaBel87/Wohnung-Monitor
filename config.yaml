@@ -1,0 +1,89 @@
+# ===========================================================================
+#  Wohnungs-Monitor: Einstellungen
+#  Zeilen mit # am Anfang sind Kommentare und werden ignoriert.
+#  Zum Aktivieren einer Beispielzeile das # (und das Leerzeichen danach) entfernen.
+#  Wichtig: Einrückungen bestehen aus Leerzeichen, nie aus Tabs.
+# ===========================================================================
+
+settings:
+  notify_on_first_run: true    # beim ersten Lauf auch schon vorhandene Inserate melden
+  max_messages_per_run: 10     # mehr neue Inserate auf einmal kommen als Sammelnachricht
+  error_alert_after: 8         # Warnung nach 8 Fehlversuchen in Folge (etwa 2 Stunden)
+  forget_after_days: 30        # verschwundene Inserate nach 30 Tagen vergessen
+
+# ---------------------------------------------------------------------------
+#  Filter für ALLE Seiten. Leer ({}) = jedes neue Inserat wird gemeldet.
+#  Fehlt in einem Inserat eine Angabe (z.B. keine Fläche), wird es trotzdem gemeldet.
+# ---------------------------------------------------------------------------
+filters: {}
+# Beispiel (dafür die Zeile "filters: {}" oben löschen und hier die # entfernen):
+# filters:
+#   min_rooms: 2                 # Zimmer ab
+#   max_rooms: 4                 # Zimmer bis
+#   min_area: 50                 # Fläche ab (m²)
+#   max_area: 120                # Fläche bis (m²)
+#   max_rent: 1200               # Gesamtmiete bis (Euro)
+#   include_keywords:            # mindestens ein Wort muss in Titel, Typ oder Adresse vorkommen
+#     - Eimsbüttel
+#     - Lokstedt
+#   exclude_keywords:            # Inserate mit diesen Wörtern werden ignoriert
+#     - Stellplatz
+#     - Garage
+#     - Gewerbe
+#   wbs_required: false          # false = nur ohne WBS, true = nur mit WBS, Zeile weglassen = egal
+
+# ---------------------------------------------------------------------------
+#  Überwachte Webseiten
+# ---------------------------------------------------------------------------
+sites:
+
+  # KAIFU (kaifu.de): die Seite lädt ihre Angebote über diese Datenschnittstelle.
+  - name: KAIFU
+    type: json_api
+    url: https://www.kaifu.de/wohnen/mietangebote/api/filter/
+    page_url: https://www.kaifu.de/wohnen/mietangebote/
+    base_url: https://www.kaifu.de
+    items_path: result
+    fields:
+      title: title
+      type: type
+      address: address
+      rooms: rooms
+      area: area
+      rent: rent
+      available: available
+      url: url
+      image: image
+      wbs: socialHousingCertificateRequired
+    # Eigene Filter nur für diese Seite (ergänzen oder überschreiben die allgemeinen):
+    # filters:
+    #   max_rent: 1000
+
+  # ---- Vorlagen für weitere Seiten (Beispiele, so noch nicht aktiv) -------
+  #
+  # A) Seite mit Inseratsliste im HTML. Die CSS-Selektoren müssen zur Seite passen.
+  #    "a@href" bedeutet: das Attribut href des ersten Links im Inserat.
+  #    render: true nur, wenn die Inserate erst per JavaScript erscheinen.
+  #
+  # - name: Beispiel-Genossenschaft
+  #   type: html
+  #   url: https://www.beispiel.de/wohnungen/
+  #   item_selector: "article.inserat"
+  #   require_selector: "#ergebnisliste"   # dieser Bereich muss existieren, sonst Warnung
+  #   render: false
+  #   fields:
+  #     title: "h3"
+  #     address: ".adresse"
+  #     rooms: ".zimmer"
+  #     area: ".flaeche"
+  #     rent: ".miete"
+  #     url: "a@href"
+  #
+  # B) Nur auf Änderungen achten, wenn sich die Inserate nicht einzeln auslesen lassen.
+  #
+  # - name: Beispiel-Änderung
+  #   type: change
+  #   url: https://www.beispiel.de/angebote/
+  #   selector: "main"                     # nur diesen Bereich vergleichen
+  #   ignore_patterns:                     # wechselnde Texte ignorieren (reguläre Ausdrücke)
+  #     - "Stand: .*? Uhr"
