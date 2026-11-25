@@ -1,1 +1,76 @@
+name: Wohnungs-Monitor
 
+on:
+  schedule:
+    - cron: "*/15 * * * *"      # alle 15 Minuten (GitHub startet manchmal etwas später)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Nur eine Testnachricht senden"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write               # erlaubt das Speichern von state/seen.json
+
+concurrency:
+  group: wohnungs-monitor
+  cancel-in-progress: false
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dateien holen
+        uses: actions/checkout@v6
+
+      - name: Python einrichten
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Pakete installieren
+        run: pip install -r requirements.txt
+
+      - name: Browser installieren (nur wenn eine Seite render true nutzt)
+        run: |
+          if grep -Eq '^[[:space:]]*render:[[:space:]]*true' config.yaml; then
+            pip install playwright
+            python -m playwright install --with-deps chromium
+          else
+            echo "Kein Browser nötig."
+          fi
+
+      - name: Inserate prüfen
+        env:
+          TEST_MODE: ${{ inputs.test }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+        run: |
+          if [ "$TEST_MODE" = "true" ]; then
+            python monitor.py --test
+          else
+            python monitor.py
+          fi
+
+      - name: Gemeldete Inserate speichern
+        if: ${{ inputs.test != true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -d state ]; then git add state/; fi
+          if git diff --cached --quiet; then
+            echo "Nichts Neues zu speichern."
+          else
+            git commit -m "Monitor: Stand aktualisiert"
+            git pull --rebase --quiet
+            git push
+          fi
