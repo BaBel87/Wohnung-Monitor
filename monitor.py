@@ -438,17 +438,39 @@ class Notifier:
         try:
             if self.smtp_port == 465:
                 with smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=TIMEOUT) as server:
-                    server.login(self.smtp_user, self.smtp_password)
+                    self._login(server)
                     server.send_message(message)
             else:
                 with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=TIMEOUT) as server:
                     server.starttls()
-                    server.login(self.smtp_user, self.smtp_password)
+                    self._login(server)
                     server.send_message(message)
             return True
+        except smtplib.SMTPAuthenticationError as error:
+            log(f"  E-Mail-Fehler: {error}")
+            log("  Der Server hat die Anmeldung abgelehnt. Prüfen: SMTP_USER ist die vollständige "
+                "Adresse (name@anbieter.de), SMTP_PASSWORD stimmt, externer Zugriff (POP3/IMAP) ist "
+                "beim Anbieter eingeschaltet.")
+            return False
         except Exception as error:  # noqa: BLE001
             log(f"  E-Mail-Fehler: {error}")
             return False
+
+    def _login(self, server):
+        """
+        Meldet sich per LOGIN oder PLAIN an (die Verbindung ist bereits verschlüsselt).
+        CRAM-MD5 wird bewusst übersprungen, weil manche Anbieter es anbieten, aber ablehnen.
+        """
+        server.ehlo()
+        offered = server.esmtp_features.get("auth", "").upper().split()
+        usable = [method for method in ("PLAIN", "LOGIN") if method in offered]
+        domain = self.smtp_user.split("@")[-1] if "@" in self.smtp_user else None
+        log(f"  Anmeldung bei {self.smtp_host}:{self.smtp_port} "
+            f"als {'Adresse @' + domain if domain else 'Name ohne @ (meist falsch, vollständige Adresse nutzen)'}, "
+            f"Server bietet: {' '.join(offered) or 'keine Angabe'}")
+        if usable:
+            server.esmtp_features["auth"] = " ".join(usable)
+        server.login(self.smtp_user, self.smtp_password)
 
 
 def describe(item):
