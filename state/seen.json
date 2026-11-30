@@ -3,7 +3,12 @@
  "sites": {
   "KAIFU": {
    "errors": 0,
-   "seen": {}
+   "seen": {
+    "https://www.kaifu.de/wohnen/mietangebote/expose/renovierte-2-zimmer-wohnung-in-schnelsen-eac20bbe-c979-4834-95c7-c932364c4453/": {
+     "first": "2026-11-30",
+     "last": "2026-11-30"
+    }
+   }
   }
  }
 }
