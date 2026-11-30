@@ -3,6 +3,7 @@
 #  Zeilen mit # am Anfang sind Kommentare und werden ignoriert.
 #  Zum Aktivieren einer Beispielzeile das # (und das Leerzeichen danach) entfernen.
 #  Wichtig: Einrückungen bestehen aus Leerzeichen, nie aus Tabs.
+#  Wann geprüft wird, steht in .github/workflows/monitor.yml (Mo-Sa, 6-21 Uhr).
 # ===========================================================================
 
 settings:
@@ -13,23 +14,28 @@ settings:
 
 # ---------------------------------------------------------------------------
 #  Filter für ALLE Seiten. Leer ({}) = jedes neue Inserat wird gemeldet.
+#  Filter direkt unter einer Seite gelten nur für diese Seite (siehe FRANK).
 #  Fehlt in einem Inserat eine Angabe (z.B. keine Fläche), wird es trotzdem gemeldet.
+#  Groß-/Kleinschreibung spielt keine Rolle, ein Wortteil reicht ("hamburg" passt auf "Hamburg-Altona").
 # ---------------------------------------------------------------------------
 filters: {}
-# Beispiel (dafür die Zeile "filters: {}" oben löschen und hier die # entfernen):
+# Alle möglichen Filter (dafür die Zeile "filters: {}" oben löschen und hier die # entfernen):
 # filters:
 #   min_rooms: 2                 # Zimmer ab
 #   max_rooms: 4                 # Zimmer bis
 #   min_area: 50                 # Fläche ab (m²)
 #   max_area: 120                # Fläche bis (m²)
 #   max_rent: 1200               # Gesamtmiete bis (Euro)
-#   include_keywords:            # mindestens ein Wort muss in Titel, Typ oder Adresse vorkommen
+#   cities: [Hamburg]            # nur diese Orte
+#   types: [Wohnung, Haus]       # nur diese Objektarten
+#   exclude_types: [Gewerbe]     # diese Objektarten nie
+#   offers: [Miete]              # nur Miete (keine Kaufangebote)
+#   include_keywords:            # mindestens ein Wort muss in Titel, Art, Adresse, Ort oder Stadtteil stehen
 #     - Eimsbüttel
 #     - Lokstedt
 #   exclude_keywords:            # Inserate mit diesen Wörtern werden ignoriert
 #     - Stellplatz
-#     - Garage
-#     - Gewerbe
+#     - Studierende
 #   wbs_required: false          # false = nur ohne WBS, true = nur mit WBS, Zeile weglassen = egal
 
 # ---------------------------------------------------------------------------
@@ -37,7 +43,7 @@ filters: {}
 # ---------------------------------------------------------------------------
 sites:
 
-  # KAIFU (kaifu.de): die Seite lädt ihre Angebote über diese Datenschnittstelle.
+  # KAIFU (kaifu.de): die Seite lädt ihre Angebote über eine Datenschnittstelle.
   - name: KAIFU
     type: json_api
     url: https://www.kaifu.de/wohnen/mietangebote/api/filter/
@@ -55,14 +61,95 @@ sites:
       url: url
       image: image
       wbs: socialHousingCertificateRequired
-    # Eigene Filter nur für diese Seite (ergänzen oder überschreiben die allgemeinen):
+    # Eigene Filter nur für diese Seite:
     # filters:
     #   max_rent: 1000
+
+  # FRANK (frank.de): die Angebote stecken als Datenblock im HTML der Seite.
+  # Die Seite enthält alle Orte und auch Gewerbe, Stellplätze und Kaufangebote.
+  - name: FRANK
+    type: embedded_json
+    url: https://frank.de/immobilienangebote
+    page_url: https://frank.de/immobilienangebote#angebote
+    base_url: https://frank.de
+    script_selector: 'script[data-drupal-selector="drupal-settings-json"]'
+    items_path: "uuid-storage.view-component--real-estates-overview*.#state"
+    fields:
+      id: refId
+      title: title
+      type: category.0.label
+      offer: field_import_vermarktungsart
+      address: "{geo.field_import_strasse} {geo.field_import_hausnummer}, {geo.field_import_plz} {geo.field_import_ort}"
+      city: geo.field_import_ort
+      rooms: field_import_anzahl_zimmer
+      area: field_import_flaechen_wohnflaech
+      rent: field_import_preise_warmmiete
+      available: field_import_verfuegbar_ab
+      url: url
+      image: field_teaser_img_url
+    filters:
+      cities: [Hamburg]          # z.B. [Hamburg, Norderstedt, Pinneberg] für das Umland
+      types: [Wohnung, Haus]     # kein Gewerbe, keine Stellplätze
+      offers: [Miete]            # keine Kaufangebote
+
+  # altoba (Altonaer Spar- und Bauverein eG) über das Portal von immosolve.
+  # Für ein weiteres Portal dieser Art reicht die Nummer vor ".hpm.immosolve.eu"
+  # als mandator. object_identifier 2 = Mietwohnungen.
+  - name: altoba
+    type: immosolve
+    mandator: "2222820"
+    object_identifier: 2
+    page_url: https://2222820.hpm.immosolve.eu/?startRoute=result-list&objectIdentifier=2#!/result-list-2
+
+  # Bergedorf-Bille: neues immosolve-Portal wie altoba. Vermietet auch außerhalb
+  # Hamburgs (z.B. Geesthacht); für das Umland die Zeile mit cities anpassen oder löschen.
+  - name: Bergedorf-Bille
+    type: immosolve
+    mandator: "2211665"
+    object_identifier: 2
+    page_url: https://bergedorf-bille.de/wohnen/aktuelle-angebote
+    filters:
+      cities: [Hamburg]
+
+  # dhu und Gartenstadt-Wandsbek: älteres immosolve-Portal (Adresse enthält
+  # "immosolve_presentation/pub/modern/<Nummer>"). Der Link führt auf die Angebotsseite.
+  - name: dhu
+    type: immosolve_classic
+    mandator: "2223228"
+    page_url: https://dhu.hamburg/wohnen/wohnungsangebote/
+
+  - name: Gartenstadt-Wandsbek
+    type: immosolve_classic
+    mandator: "2227623"
+    page_url: https://www.gartenstadt-wandsbek.de/wohnen/freie-wohnungen/
+
+  # Genossenschaften mit eigener Angebotsseite ohne auslesbare Einzelinserate:
+  # Gemeldet wird jede Änderung im Angebotsbereich, mit den neu hinzugekommenen Zeilen.
+  - name: Bauverein der Elbgemeinden
+    type: change
+    url: https://www.bve.de/wohnen-beim-bve/wohnungsbestand/wohnungsangebote/
+    selector: "main"
+
+  - name: HBH Hanseatische
+    type: change
+    url: https://www.hanseatische.de/de/wohnungsangebote
+    selector: "article.main"
+
+  - name: Süderelbe
+    type: change
+    url: https://www.baugen-suederelbe.de/wohnungangebote/
+    selector: "div.page-content"
+
+  - name: Wohnungsverein 1902
+    type: change
+    url: https://wv1902.de/wohnungsangebote/
+    selector: "div.entry-content"
 
   # ---- Vorlagen für weitere Seiten (Beispiele, so noch nicht aktiv) -------
   #
   # A) Seite mit Inseratsliste im HTML. Die CSS-Selektoren müssen zur Seite passen.
   #    "a@href" bedeutet: das Attribut href des ersten Links im Inserat.
+  #    Eine Liste wie [".strasse", ".ort"] wird mit Komma verbunden.
   #    render: true nur, wenn die Inserate erst per JavaScript erscheinen.
   #
   # - name: Beispiel-Genossenschaft
@@ -73,7 +160,7 @@ sites:
   #   render: false
   #   fields:
   #     title: "h3"
-  #     address: ".adresse"
+  #     address: [".strasse", ".ort"]
   #     rooms: ".zimmer"
   #     area: ".flaeche"
   #     rent: ".miete"

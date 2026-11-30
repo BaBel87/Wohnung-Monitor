@@ -51,9 +51,11 @@ DEFAULT_SETTINGS = {
     "forget_after_days": 30,
 }
 
-KNOWN_FIELDS = ("id", "title", "type", "address", "rooms", "area", "rent",
-                "available", "url", "wbs", "image")
+KNOWN_FIELDS = ("id", "title", "type", "address", "city", "district", "offer", "rooms", "area",
+                "rent", "available", "url", "wbs", "image", "note")
 NUMERIC_FIELDS = ("rooms", "area", "rent")
+TEXT_FIELDS = ("title", "type", "address", "city", "district", "offer", "available", "note")
+EMPTY_WORDS = ("null", "none", "undefined", "n/a", "-", "k.a.", "k. a.")
 
 
 def log(msg):
@@ -81,12 +83,21 @@ def split_list(value):
     return [part.strip() for part in re.split(r"[,;\s]+", value) if part.strip()]
 
 
-def parse_number(value):
-    """Macht aus '1.234,56 EUR', '2,5 Zimmer', '55.3' oder 780 eine Zahl. Unbekannt -> None."""
+def parse_number(value, number_format="de"):
+    """
+    Macht aus '1.234,56 EUR', '2,5 Zimmer', '55.3' oder 780 eine Zahl. Unbekannt -> None.
+    number_format 'plain': Werte wie '1656.70' aus Datenschnittstellen (Punkt = Komma).
+    number_format 'de': deutsche Schreibweise, '1.200' = eintausendzweihundert.
+    """
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value)
+    if number_format == "plain":
+        try:
+            return float(str(value).strip())
+        except ValueError:
+            pass
     match = re.search(r"\d[\d.,]*", str(value))
     if not match:
         return None
@@ -139,39 +150,106 @@ def format_number(value):
     return text.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def maybe_json(value):
+    """Manche Seiten verpacken JSON als Text in JSON. Solche Texte werden ausgepackt."""
+    if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 def get_path(data, path):
-    """Holt einen Wert aus verschachteltem JSON, z.B. 'result' oder 'daten.liste.0.titel'."""
+    """
+    Holt einen Wert aus verschachteltem JSON, z.B. 'result' oder 'daten.liste.0.titel'.
+    Ein * am Ende eines Teils passt auf den ersten Schlüssel, der so beginnt
+    (für Schlüssel mit wechselnder Nummer, z.B. 'angebote--*').
+    """
     if path in (None, "", "."):
         return data
-    current = data
+    current = maybe_json(data)
     for part in str(path).split("."):
         if isinstance(current, dict):
-            current = current.get(part)
+            if part.endswith("*"):
+                prefix = part[:-1]
+                key = next((k for k in current if str(k).startswith(prefix)), None)
+                current = current.get(key) if key is not None else None
+            else:
+                current = current.get(part)
         elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
             current = current[int(part)]
         else:
             return None
         if current is None:
             return None
+        current = maybe_json(current)
     return current
+
+
+def resolve_field(entry, spec):
+    """
+    Feldangabe für JSON-Daten:
+      'title'                          -> Wert unter diesem Pfad
+      '{strasse} {nr}, {plz} {ort}'    -> mehrere Werte zu einem Text zusammengesetzt
+    """
+    if spec is None:
+        return None
+    spec = str(spec)
+    if "{" not in spec:
+        return get_path(entry, spec)
+    parts = []
+
+    def fill(match):
+        value = get_path(entry, match.group(1).strip())
+        value = clean_text(value)
+        if value:
+            parts.append(value)
+        return value or ""
+
+    text = re.sub(r"\{([^}]+)\}", fill, spec)
+    if not parts:
+        return None
+    text = re.sub(r"\s+,", ",", text)            # Komma direkt nach fehlendem Wert
+    text = re.sub(r"^[\s,]+|[\s,]+$", "", text)  # Reste am Anfang/Ende
+    return re.sub(r"\s{2,}", " ", text)
 
 
 def clean_text(value):
     if value is None:
         return None
     text = re.sub(r"\s+", " ", str(value)).strip()
+    if text.lower() in EMPTY_WORDS:
+        return None
     return text or None
+
+
+def strip_label(text):
+    """'Straße: Musterweg 1' -> 'Musterweg 1' (Beschriftungen aus HTML-Listen entfernen)."""
+    if not text:
+        return text
+    match = re.match(r"^[A-Za-zÄÖÜäöüß .\-/]{2,25}:\s+(.+)$", text)
+    return match.group(1).strip() if match else text
+
+
+def slugify(text):
+    text = (text or "inserat").lower()
+    for old, new in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        text = text.replace(old, new)
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text[:60] or "inserat"
 
 
 # --------------------------------------------------------------------------
 # Webseiten abrufen
 # --------------------------------------------------------------------------
 
-def http_get(session, url, retries=2):
+def http_request(session, url, method="GET", json_body=None, headers=None, data=None, retries=2):
     last_error = None
     for attempt in range(retries + 1):
         try:
-            response = session.get(url, timeout=TIMEOUT)
+            response = session.request(method, url, json=json_body, data=data, headers=headers,
+                                       timeout=TIMEOUT)
             if response.status_code >= 500:
                 raise requests.HTTPError(f"Serverfehler {response.status_code}")
             response.raise_for_status()
@@ -201,18 +279,23 @@ def fetch_html(site, session):
                 return page.content()
             finally:
                 browser.close()
-    return http_get(session, url).text
+    return http_request(session, url).text
 
 
 def select_value(element, spec):
     """
     Liest einen Wert aus einem HTML-Element.
-      'h3'           -> Text des ersten h3
-      'a@href'       -> Attribut href des ersten Links
-      '@data-id'     -> Attribut des Elements selbst
+      'h3'               -> Text des ersten h3
+      'a@href'           -> Attribut href des ersten Links
+      '@data-id'         -> Attribut des Elements selbst
+      ['.str', '.ort']   -> mehrere Werte, mit Komma verbunden
     """
     if not spec:
         return None
+    if isinstance(spec, list):
+        values = [clean_text(strip_label(clean_text(select_value(element, part)))) for part in spec]
+        values = [value for value in values if value]
+        return ", ".join(values) or None
     selector, _, attribute = str(spec).partition("@")
     selector = selector.strip()
     target = element.select_one(selector) if selector else element
@@ -226,23 +309,208 @@ def select_value(element, spec):
     return target.get_text(" ", strip=True)
 
 
+def ensure_list(items, site):
+    if not isinstance(items, list):
+        raise ValueError(f"Unter '{site.get('items_path', '')}' steht keine Liste. "
+                         "Das Format der Seite hat sich vermutlich geändert.")
+    return items
+
+
+def map_json_items(items, site):
+    fields = site.get("fields", {})
+    raw = []
+    for entry in items:
+        if isinstance(entry, dict):
+            raw.append({key: resolve_field(entry, spec) for key, spec in fields.items()})
+    return raw
+
+
 def collect_json_api(site, session):
-    response = http_get(session, site["url"])
+    """Seiten mit eigener Datenschnittstelle (z.B. KAIFU)."""
+    method = str(site.get("method", "GET")).upper()
+    response = http_request(session, site["url"], method=method,
+                            json_body=site.get("body"), headers=site.get("headers"))
     try:
         data = response.json()
     except ValueError as error:
         raise ValueError("Antwort ist kein JSON, die Schnittstelle hat sich vermutlich geändert") from error
-    items = get_path(data, site.get("items_path", ""))
+    items = ensure_list(get_path(data, site.get("items_path", "")), site)
+    return map_json_items(items, site)
+
+
+def collect_embedded_json(site, session):
+    """Seiten, die ihre Angebote als Datenblock im HTML mitliefern (z.B. FRANK)."""
+    page = fetch_html(site, session)
+    soup = BeautifulSoup(page, "html.parser")
+    selector = site.get("script_selector") or 'script[type="application/json"]'
+    script = soup.select_one(selector)
+    if script is None:
+        raise ValueError(f"Datenblock '{selector}' nicht gefunden. "
+                         "Das Layout der Seite hat sich vermutlich geändert.")
+    try:
+        data = json.loads(script.string or script.get_text())
+    except ValueError as error:
+        raise ValueError("Der Datenblock ist kein gültiges JSON") from error
+    items = ensure_list(get_path(data, site.get("items_path", "")), site)
+    return map_json_items(items, site)
+
+
+IMMOSOLVE_CONFIG_URL = "https://config.hpm.immosolve.eu/hpmconfigurationsservice/v1/configurations/{mandator}"
+
+
+def collect_immosolve(site, session):
+    """
+    Wohnungsportale von immosolve (Adresse wie https://2222820.hpm.immosolve.eu/...),
+    die viele Genossenschaften nutzen. Nötig sind nur die Nummer vor '.hpm.immosolve.eu'
+    (mandator) und die Objektart (object_identifier, 2 = Mietwohnungen).
+    """
+    mandator = str(site["mandator"]).strip()
+    object_identifier = int(site.get("object_identifier", 2))
+    portal = f"https://{mandator}.hpm.immosolve.eu"
+    headers = {"Origin": portal, "Referer": portal + "/"}
+
+    config = http_request(session, IMMOSOLVE_CONFIG_URL.format(mandator=mandator), headers=headers).json()
+    presentation_id = get_path(config, f"presentationConfig.config_{object_identifier}.presentationId")
+    server = get_path(config, "mandatorConstants.server") or "api2.immosolve.eu"
+    if not presentation_id:
+        raise ValueError(f"Objektart {object_identifier} ist bei diesem Portal nicht eingerichtet")
+
+    body = {
+        "presentationId": presentation_id,
+        "mandatorId": hashlib.md5(mandator.encode("utf-8")).hexdigest(),
+        "objectIdentifier": object_identifier,
+        "allowedObjectIdentifiers": [object_identifier],
+        "calendarData": True,
+        "city": None, "regions": None, "personCount": None, "dateStart": None, "dateEnd": None,
+        "roomsStart": None, "roomsEnd": None, "priceStart": None, "priceEnd": None,
+        "areaStart": None, "areaEnd": None, "floor": None, "specialties": [], "userCode": None,
+        "elementsPerPage": 2000, "currentPage": 1, "orderBy": None,
+        "objectId": None, "objectCode": None, "category": None,
+    }
+    response = http_request(session, f"https://{server}/immosolve2/api/rest/hpm/estates/list",
+                            method="POST", json_body=body, headers=headers)
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise ValueError("Antwort von immosolve ist kein JSON") from error
+    items = data.get("immoObjects") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        raise ValueError(f"Unter '{site.get('items_path', '')}' steht keine Liste. "
-                         "Das Format der Seite hat sich vermutlich geändert.")
-    fields = site.get("fields", {})
+        raise ValueError("Antwort von immosolve hat nicht das erwartete Format")
+
     raw = []
     for entry in items:
-        if not isinstance(entry, dict):
-            continue
-        raw.append({key: get_path(entry, path) for key, path in fields.items()})
+        if isinstance(entry, dict):
+            object_id = entry.get("id")
+            title = clean_text((entry.get("labels") or {}).get("titel"))
+            link = (f"{portal}/#!/detail-expose-{object_identifier}-{object_id}-{slugify(title)}"
+                    if object_id is not None else None)
+            raw.append(immosolve_entry(entry, link))
     return raw
+
+
+def immosolve_entry(entry, link):
+    """Übersetzt ein Inserat von immosolve (neues und altes Portal) in die gemeinsamen Felder."""
+    labels = entry.get("labels") or {}
+    rooms = labels.get("anzahlZimmer")
+    whole = parse_number(labels.get("anzahlGanzeZimmer"))
+    half = parse_number(labels.get("anzahlHalbeZimmer"))
+    if whole:                       # "2 1/2" sicher als 2,5 lesen
+        rooms = whole + 0.5 * (half or 0)
+    return {
+        "id": entry.get("id"),
+        "title": labels.get("titel"),
+        "address": resolve_field(labels, "{strasse} {hausnummer}, {plz} {ort}"),
+        "city": labels.get("ort"),
+        "district": clean_text(labels.get("stadtteil")) or labels.get("searchRegion"),
+        "rooms": rooms,
+        "area": labels.get("wohnflaeche") or labels.get("nutzflaeche"),
+        "rent": labels.get("monatlGesamtkosten") or labels.get("preis"),
+        "available": labels.get("availableStart"),
+        "url": link,
+    }
+
+
+DWR_ASSIGNMENT = re.compile(
+    r'(s\d+)(?:\[(\d+)\]|\.(\w+))=("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|null|true|false|s\d+);')
+
+
+def parse_dwr(text):
+    """Liest die Antwort des alten immosolve-Portals (DWR, JavaScript-Zuweisungen statt JSON)."""
+    if "_remoteHandleException" in text:
+        message = re.search(r'message:"((?:\\.|[^"\\])*)"', text)
+        raise ValueError("immosolve meldet: " + (message.group(1) if message else "unbekannter Fehler"))
+    objects = {name: ([] if kind == "[]" else {})
+               for name, kind in re.findall(r"var (s\d+)=(\[\]|\{\});", text)}
+
+    def value(token):
+        if token.startswith('"'):
+            try:
+                return json.loads(token)
+            except ValueError:
+                return token[1:-1]
+        if token == "null":
+            return None
+        if token in ("true", "false"):
+            return token == "true"
+        if token.startswith("s"):
+            return objects.get(token)
+        return float(token) if any(c in token for c in ".eE") else int(token)
+
+    for name, index, key, token in DWR_ASSIGNMENT.findall(text):
+        target = objects.setdefault(name, [] if index else {})
+        if index:
+            position = int(index)
+            while len(target) <= position:
+                target.append(None)
+            target[position] = value(token)
+        else:
+            target[key] = value(token)
+    callback = re.search(r"_remoteHandleCallback\('[^']*','[^']*',\{(.*?)\}\);", text, re.S)
+    if not callback:
+        raise ValueError("Antwort von immosolve hat nicht das erwartete Format")
+    reference = re.search(r"immoObjects:(s\d+)", callback.group(1))
+    items = objects.get(reference.group(1)) if reference else []
+    return [item for item in (items or []) if isinstance(item, dict)]
+
+
+def collect_immosolve_classic(site, session):
+    """
+    Älteres immosolve-Portal (Adresse wie .../immosolve_presentation/pub/modern/2223228/HP/immo.jsp).
+    Nötig ist nur die Nummer in der Adresse (mandator).
+    """
+    mandator = str(site["mandator"]).strip()
+    object_identifier = int(site.get("object_identifier", 2))
+    server = site.get("server") or "asp2.immosolve.eu"
+    presentation = site.get("presentation") or "HP"
+    page = f"/immosolve_presentation/pub/modern/{mandator}/{presentation}/immo.jsp"
+    nulls = "\n".join(f"c0-e{n}=null:null" for n in range(10, 26))
+    fields = ("presentationId", "mandatorId", "userCode", "elementsPerPage", "currentPage", "orderBy",
+              "objectIdentifier", "allowedObjectIdentifiers", "priceStart", "priceEnd", "roomsStart",
+              "roomsEnd", "areaStart", "areaEnd", "chosenLocation", "radius", "city", "minimumLocation",
+              "maximumLocation", "regions", "category", "personCount", "dateStart", "dateEnd")
+    refs = [1, 2, 3, 4, 5, 6, 7, 8] + list(range(10, 26))
+    param = ", ".join(f"{field}:reference:c0-e{ref}" for field, ref in zip(fields, refs))
+    body = (
+        "callCount=1\n"
+        f"page={page}\n"
+        "httpSessionId=\nscriptSessionId=\n"
+        "c0-scriptName=ImmoObjectDWRManager\nc0-methodName=getDisponibleObjects\nc0-id=0\n"
+        f"c0-e1=string:{hashlib.md5(presentation.encode('utf-8')).hexdigest()}\n"
+        f"c0-e2=string:{hashlib.md5(mandator.encode('utf-8')).hexdigest()}\n"
+        "c0-e3=null:null\nc0-e4=string:500\nc0-e5=number:1\nc0-e6=null:null\n"
+        f"c0-e7=number:{object_identifier}\nc0-e9=number:{object_identifier}\n"
+        "c0-e8=Array:[reference:c0-e9]\n"
+        f"{nulls}\n"
+        f"c0-param0=Object_LoginParameters:{{{param}}}\n"
+        "batchId=0\n"
+    )
+    headers = {"Content-Type": "text/plain", "Origin": f"https://{server}",
+               "Referer": f"https://{server}{page}"}
+    response = http_request(
+        session, f"https://{server}/immosolve2/dwr/call/plaincall/ImmoObjectDWRManager.getDisponibleObjects.dwr",
+        method="POST", data=body.encode("utf-8"), headers=headers)
+    link = page_link(site)
+    return [immosolve_entry(entry, link) for entry in parse_dwr(response.text)]
 
 
 def collect_html(site, session):
@@ -259,39 +527,68 @@ def collect_html(site, session):
 
 
 def collect_change(site, session):
-    """Ohne Einzelinserate: meldet, sobald sich ein Bereich der Seite ändert."""
+    """
+    Ohne Einzelinserate: meldet, sobald sich der Angebotsbereich einer Seite ändert.
+    Skripte, Stile und per ignore_patterns ausgenommene Texte zählen nicht als Änderung.
+    """
     page = fetch_html(site, session)
     soup = BeautifulSoup(page, "html.parser")
     selector = site.get("selector") or "body"
     area = soup.select_one(selector)
     if area is None:
-        raise ValueError(f"Bereich '{selector}' nicht gefunden")
-    text = area.get_text(" ", strip=True)
-    for pattern in site.get("ignore_patterns", []) or []:
-        text = re.sub(pattern, "", text)
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        raise ValueError(f"Bereich '{selector}' nicht gefunden. "
+                         "Das Layout der Seite hat sich vermutlich geändert.")
+    for tag in area.select("script, style, noscript, template"):
+        tag.decompose()
+    lines = []
+    for line in area.get_text("\n", strip=True).split("\n"):
+        for pattern in site.get("ignore_patterns", []) or []:
+            line = re.sub(pattern, "", line)
+        line = clean_text(line)
+        if line and line not in lines:
+            lines.append(line)
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
     return [{
         "id": f"aenderung-{digest}",
-        "title": "Die Seite hat sich geändert",
-        "url": site.get("page_url") or site["url"],
+        "title": "Die Angebotsseite hat sich geändert",
+        "url": page_link(site),
+        "lines": lines,
     }]
 
 
 COLLECTORS = {
     "json_api": collect_json_api,
+    "embedded_json": collect_embedded_json,
+    "immosolve": collect_immosolve,
+    "immosolve_classic": collect_immosolve_classic,
     "html": collect_html,
     "change": collect_change,
+}
+
+# Welche Angaben ein Seitentyp in config.yaml mindestens braucht
+REQUIRED_KEYS = {
+    "json_api": ("url",),
+    "embedded_json": ("url",),
+    "immosolve": ("mandator",),
+    "immosolve_classic": ("mandator",),
+    "html": ("url", "item_selector"),
+    "change": ("url",),
 }
 
 
 def normalize(raw, site):
     """Bringt die Rohdaten in eine einheitliche Form und vergibt eine eindeutige ID."""
-    base = site.get("base_url") or site.get("page_url") or site["url"]
+    base = site.get("base_url") or site.get("page_url") or site.get("url") or ""
+    number_format = site.get("number_format") or (
+        "plain" if site["type"] in ("json_api", "embedded_json") else "de")
     item = {key: raw.get(key) for key in KNOWN_FIELDS}
-    for key in ("title", "type", "address", "available"):
+    for key in TEXT_FIELDS:
         item[key] = clean_text(item[key])
+        if site["type"] == "html" and key != "title":
+            item[key] = strip_label(item[key])
     for key in NUMERIC_FIELDS:
-        item[key] = parse_number(item[key])
+        value = parse_number(item[key], number_format)
+        item[key] = value if value else None   # 0 heißt hier "keine Angabe"
     item["wbs"] = parse_bool(item["wbs"])
     for key in ("url", "image"):
         if item[key] and str(item[key]).strip() not in ("#", ""):
@@ -341,12 +638,36 @@ def passes_filters(item, filters):
     if not in_range("rent", "min_rent", "max_rent"):
         return False
 
-    text = " ".join(str(item.get(k) or "") for k in ("title", "type", "address")).lower()
-    include = [str(k).lower() for k in (filters.get("include_keywords") or [])]
-    if include and not any(k in text for k in include):
+    def words(key):
+        value = filters.get(key) or []
+        if isinstance(value, str):
+            value = [value]
+        return [str(word).lower() for word in value if str(word).strip()]
+
+    def contains_any(value, wanted):
+        text_value = str(value or "").lower()
+        return any(word in text_value for word in wanted)
+
+    text = " ".join(str(item.get(k) or "") for k in ("title", "type", "address", "city", "district"))
+    include = words("include_keywords")
+    if include and not contains_any(text, include):
         return False
-    exclude = [str(k).lower() for k in (filters.get("exclude_keywords") or [])]
-    if any(k in text for k in exclude):
+    exclude = words("exclude_keywords")
+    if exclude and contains_any(text, exclude):
+        return False
+
+    cities = words("cities")
+    place = item.get("city") or item.get("address")
+    if cities and place and not contains_any(place, cities):
+        return False
+    types = words("types")
+    if types and item.get("type") and not contains_any(item["type"], types):
+        return False
+    exclude_types = words("exclude_types")
+    if exclude_types and item.get("type") and contains_any(item["type"], exclude_types):
+        return False
+    offers = words("offers")
+    if offers and item.get("offer") and not contains_any(item["offer"], offers):
         return False
 
     wanted_wbs = parse_bool(filters.get("wbs_required"))
@@ -370,6 +691,7 @@ class Notifier:
         self.smtp_password = env("SMTP_PASSWORD")
         self.mail_to = split_list(env("MAIL_TO"))
         self.mail_from = env("MAIL_FROM") or self.smtp_user
+        self.failures = 0
 
     def channels(self):
         names = []
@@ -402,6 +724,8 @@ class Notifier:
             ok = self._telegram(tg_html) or ok
         if "E-Mail" in self.channels():
             ok = self._email(subject, text) or ok
+        if not ok:
+            self.failures += 1
         return ok
 
     def _telegram(self, message):
@@ -473,6 +797,18 @@ class Notifier:
         server.login(self.smtp_user, self.smtp_password)
 
 
+def page_link(site):
+    """Adresse der Angebotsseite für Menschen (nicht die Datenschnittstelle)."""
+    if site.get("page_url"):
+        return site["page_url"]
+    if site["type"] == "immosolve":
+        return f"https://{site['mandator']}.hpm.immosolve.eu/"
+    if site["type"] == "immosolve_classic":
+        server = site.get("server") or "asp2.immosolve.eu"
+        return f"https://{server}/immosolve_presentation/pub/modern/{site['mandator']}/HP/immo.jsp"
+    return site.get("url", "")
+
+
 def describe(item):
     """Zeilen für die Nachricht, ohne leere Angaben."""
     facts = []
@@ -485,27 +821,32 @@ def describe(item):
     lines = []
     if item.get("type"):
         lines.append(item["type"])
-    if item.get("address"):
-        lines.append(item["address"])
+    if item.get("address") and item.get("district"):
+        lines.append(f"{item['address']} ({item['district']})")
+    elif item.get("address") or item.get("district"):
+        lines.append(item.get("address") or item.get("district"))
     if facts:
         lines.append(" · ".join(facts))
     if item.get("available"):
         lines.append(f"Frei ab: {item['available']}")
     if item.get("wbs") is True:
         lines.append("Wohnberechtigungsschein erforderlich")
+    if item.get("note"):
+        lines.append(item["note"])
     return lines
 
 
 def build_message(site, item):
     name = site["name"]
     title = item.get("title") or item.get("address") or "Neues Inserat"
-    page_url = site.get("page_url") or site["url"]
+    page_url = page_link(site)
     link = item.get("url") or page_url
     lines = describe(item)
 
     subject = f"Neu bei {name}: {title}"
-    text = "\n".join([f"Neu bei {name}", title, *lines, "", f"Zum Inserat: {link}",
-                      f"Alle Angebote: {page_url}"])
+    links = [f"Zum Inserat: {link}"] if link != page_url else []
+    links.append(f"Alle Angebote: {page_url}")
+    text = "\n".join([f"Neu bei {name}", title, *lines, "", *links])
     tg_lines = [f"<b>Neu bei {html.escape(name)}</b>", f"<b>{html.escape(title)}</b>"]
     tg_lines += [html.escape(line) for line in lines]
     tg_lines.append(f'<a href="{html.escape(link, quote=True)}">Zum Inserat</a>')
@@ -513,7 +854,7 @@ def build_message(site, item):
 
 
 def build_summary(site, count):
-    page_url = site.get("page_url") or site["url"]
+    page_url = page_link(site)
     subject = f"{count} weitere neue Inserate bei {site['name']}"
     text = f"Außerdem gibt es {count} weitere neue Inserate bei {site['name']}.\n\nAlle Angebote: {page_url}"
     tg = (f"<b>{count} weitere neue Inserate bei {html.escape(site['name'])}</b>\n"
@@ -522,7 +863,7 @@ def build_summary(site, count):
 
 
 def build_alert(site, errors, error):
-    page_url = site.get("page_url") or site["url"]
+    page_url = page_link(site)
     subject = f"Wohnungs-Monitor: Problem mit {site['name']}"
     text = (f"Die Seite {site['name']} konnte {errors}-mal in Folge nicht gelesen werden.\n"
             f"Letzter Fehler: {error}\n\nBitte selbst nachsehen: {page_url}\n"
@@ -586,14 +927,15 @@ def load_config(path):
     sites = [site for site in (config.get("sites") or []) if site and site.get("enabled", True)]
     names = set()
     for site in sites:
-        for key in ("name", "type", "url"):
+        for key in ("name", "type"):
             if not site.get(key):
                 raise SystemExit(f"config.yaml: Bei einer Seite fehlt '{key}'.")
         if site["type"] not in COLLECTORS:
             raise SystemExit(f"config.yaml: Unbekannter Typ '{site['type']}' bei {site['name']}. "
                              f"Möglich: {', '.join(COLLECTORS)}")
-        if site["type"] == "html" and not site.get("item_selector"):
-            raise SystemExit(f"config.yaml: Bei {site['name']} fehlt 'item_selector'.")
+        for key in REQUIRED_KEYS[site["type"]]:
+            if not site.get(key):
+                raise SystemExit(f"config.yaml: Bei {site['name']} fehlt '{key}'.")
         if site["name"] in names:
             raise SystemExit(f"config.yaml: Der Name '{site['name']}' kommt doppelt vor.")
         names.add(site["name"])
@@ -610,7 +952,7 @@ def check_site(site, config, state, notifier, session, now):
     seen = entry.setdefault("seen", {})
     today = now.date().isoformat()
 
-    log(f"\n{name}: prüfe {site['url']}")
+    log(f"\n{name}: prüfe {site.get('url') or page_link(site)}")
     try:
         raw_items = COLLECTORS[site["type"]](site, session)
     except Exception as error:  # noqa: BLE001
@@ -624,13 +966,27 @@ def check_site(site, config, state, notifier, session, now):
         notifier.send(*build_recovered(site))
     entry["errors"] = 0
 
+    if site["type"] == "change" and raw_items:
+        # Neue Zeilen gegenüber dem letzten Stand zeigen, damit man sieht, was dazukam
+        lines = raw_items[0].get("lines") or []
+        previous = set(entry.get("lines") or [])
+        added = [line for line in lines if line not in previous]
+        if previous and added:
+            raw_items[0]["note"] = "Neu auf der Seite: " + " · ".join(added)[:400]
+        elif previous:
+            raw_items[0]["note"] = "Es wurde etwas entfernt, vermutlich ist ein Angebot weg."
+        entry["lines"] = lines
+
     items, seen_ids = [], set()
     for raw in raw_items:
         item = normalize(raw, site)
         if item["id"] not in seen_ids:
             seen_ids.add(item["id"])
             items.append(item)
-    log(f"  {len(items)} Inserat(e) online")
+    if site["type"] == "change":
+        log("  Angebotsbereich gelesen")
+    else:
+        log(f"  {len(items)} Inserat(e) online")
 
     filters = merged_filters(config, site) if site["type"] != "change" else {}
     if first_run and site["type"] == "change":
@@ -667,15 +1023,12 @@ def check_site(site, config, state, notifier, session, now):
             continue
         record = seen.setdefault(item["id"], {"first": today})
         record["last"] = today
-    if site["type"] == "change":
-        for key in list(seen):
-            if key not in seen_ids:
-                del seen[key]
-    else:
-        cutoff = (now - timedelta(days=int(settings["forget_after_days"]))).date().isoformat()
-        for key in list(seen):
-            if seen[key].get("last", today) < cutoff:
-                del seen[key]
+    # Bei Änderungsseiten werden auch frühere Zustände gemerkt: Kehrt die Seite z.B. zu
+    # "Zurzeit keine Angebote" zurück, kommt keine Meldung.
+    cutoff = (now - timedelta(days=int(settings["forget_after_days"]))).date().isoformat()
+    for key in list(seen):
+        if seen[key].get("last", today) < cutoff:
+            del seen[key]
 
 
 def run_test(notifier):
@@ -731,6 +1084,10 @@ def main():
         log("\nProbelauf: state/seen.json wurde nicht verändert.")
     else:
         save_state(state)
+    if notifier.failures:
+        log(f"\n{notifier.failures} Benachrichtigung(en) konnten nicht gesendet werden. "
+            "Der Lauf wird deshalb als fehlgeschlagen markiert, damit GitHub dich warnt.")
+        return 1
     log("\nFertig.")
     return 0
 
