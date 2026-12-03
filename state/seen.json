@@ -157,12 +157,12 @@
     "oder",
     "Immowelt",
     "Kontakt mit uns auf.",
-    "Seniorengerechte 1,5 Zimmer-Wohnung ab 60 Jahre nur mit § 5-Schein!",
+    "Barrierearme 1 1/2 Zimmer-Wohnung mit § 5-Schein",
     "21149 - Neugraben/Fischbek",
     "1,5 Zimmer | 45,66 m",
     "2",
     "| Nettokaltmiete 369,86 €",
-    "Wohnungsnummer: 400/6660/1/20"
+    "Wohnungsnummer: 400/6660/1/20/1"
    ],
    "seen": {
     "aenderung-32b759ea8683cee3": {
@@ -171,6 +171,10 @@
     },
     "aenderung-4db89763a1f2248c": {
      "first": "2026-12-02",
+     "last": "2026-12-03"
+    },
+    "aenderung-f3ce2d8774f8481a": {
+     "first": "2026-12-03",
      "last": "2026-12-03"
     }
    }
