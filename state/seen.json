@@ -161,6 +161,10 @@
   "KAIFU": {
    "errors": 0,
    "seen": {
+    "https://www.kaifu.de/wohnen/mietangebote/expose/2-zimmer-wohnung-in-lokstedt-wohnberechtigungsschein-erforderlich-8856b1b0-1564-4b97-8835-6212cd9006c9/": {
+     "first": "2026-12-07",
+     "last": "2026-12-07"
+    },
     "https://www.kaifu.de/wohnen/mietangebote/expose/renovierte-2-zimmer-wohnung-in-schnelsen-eac20bbe-c979-4834-95c7-c932364c4453/": {
      "first": "2026-11-30",
      "last": "2026-12-01"
