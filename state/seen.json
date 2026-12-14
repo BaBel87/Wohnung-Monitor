@@ -183,10 +183,19 @@
    "errors": 0,
    "lines": [
     "Aktuelle Wohnungsangebote",
-    "Wenn Sie auf der Suche nach einer neuen Wohnung in Hamburg oder im Landkreis Harburg sind, dann können Sie sich auf dieser Seite regelmäßig über unsere aktuellen Wohnungsangebote informieren.",
-    "Da wir Ihnen zurzeit keine freien Wohnungen präsentieren können, laden wir Sie ein, sich in einigen Tagen erneut hier umzusehen. In der Zwischenzeit verschaffen Sie sich gerne einen Überblick über unseren gesamten",
-    "Wohnungsbestand",
-    "."
+    "Wenn eine für Sie passende Wohnung dabei ist, nehmen Sie bitte über",
+    "Immobilienscout24",
+    ",",
+    "Immonet",
+    "oder",
+    "Immowelt",
+    "Kontakt mit uns auf.",
+    "Barrierearme 1 1/2 Zimmer-Wohnung mit § 5-Schein",
+    "21149 - Neugraben/Fischbek",
+    "2,0 Zimmer | 51,41 m",
+    "2",
+    "| Nettokaltmiete 416,40 €",
+    "Wohnungsnummer: 400/6660/1/3"
    ],
    "seen": {
     "aenderung-173ea5d3a18d8a62": {
@@ -200,6 +209,10 @@
     "aenderung-4db89763a1f2248c": {
      "first": "2026-12-02",
      "last": "2026-12-03"
+    },
+    "aenderung-5c65265a99eedf18": {
+     "first": "2026-12-14",
+     "last": "2026-12-14"
     },
     "aenderung-f3ce2d8774f8481a": {
      "first": "2026-12-03",
@@ -253,7 +266,7 @@
     },
     "702176": {
      "first": "2026-12-02",
-     "last": "2026-12-11"
+     "last": "2026-12-14"
     },
     "703334": {
      "first": "2026-12-08",
