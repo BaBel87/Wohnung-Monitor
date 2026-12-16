@@ -31,7 +31,7 @@
    }
   },
   "FRANK": {
-   "errors": 1,
+   "errors": 0,
    "seen": {
     "2109627e-1c20-4829-8b77-73849179ad04": {
      "first": "2026-12-03",
@@ -237,7 +237,7 @@
    }
   },
   "Wohnungsverein 1902": {
-   "errors": 1,
+   "errors": 0,
    "lines": [
     "Wohnungsangebote",
     "Alle unsere aktuellen Wohnungsangebote finden Sie hier auf einen Blick.",
